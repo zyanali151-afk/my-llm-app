@@ -26,7 +26,7 @@ MODELS = [
 ]
 
 def main(page: ft.Page):
-    page.title = "Zyan's LLM Engine"
+    page.title = "LLM Engine"
     page.theme_mode = ft.ThemeMode.DARK
     page.padding = 10
     page.bgcolor = ft.Colors.BLACK
@@ -34,7 +34,7 @@ def main(page: ft.Page):
     ram, cores = get_device_specs()
     
     # Shared state
-    best_engine = "cpu" # default fallback
+    best_engine = "cpu" 
     active_model_path = ""
 
     # ==========================================
@@ -236,12 +236,13 @@ def main(page: ft.Page):
     ], expand=True)
 
     # ==========================================
-    # MAIN LAYOUT (TABS - FLET 1.0 STYLE)
+    # MAIN LAYOUT (FIXED FOR FLET 1.0)
     # ==========================================
     page.add(
         ft.Tabs(
             length=3,
             content=ft.Column(
+                expand=True, # <--- THIS FIXES THE HEIGHT ERROR
                 controls=[
                     ft.TabBar(tabs=[
                         ft.Tab(label="System & Benchmark", icon=ft.Icons.SPEED),
@@ -249,11 +250,12 @@ def main(page: ft.Page):
                         ft.Tab(label="Chat", icon=ft.Icons.CHAT),
                     ]),
                     ft.TabBarView(
+                        expand=True, # <--- THIS ALSO HELPS
                         controls=[sys_tab, models_tab, chat_tab],
                     ),
                 ],
             ),
-            expand=1
+            expand=True
         )
     )
 
