@@ -29,30 +29,30 @@ def main(page: ft.Page):
     page.title = "Zyan's LLM Engine"
     page.theme_mode = ft.ThemeMode.DARK
     page.padding = 10
-    page.bgcolor = ft.colors.BLACK
+    page.bgcolor = ft.Colors.BLACK
 
     ram, cores = get_device_specs()
     
     # Shared state
-    best_engine = ft.StringVar(value="cpu") # default fallback
-    active_model_path = ft.StringVar(value="")
+    best_engine = "cpu" # default fallback
+    active_model_path = ""
 
     # ==========================================
     # TAB 1: SYSTEM & BENCHMARK
     # ==========================================
-    bench_status = ft.Text("Ready to benchmark.", color=ft.colors.GREY_400, size=12)
-    bench_progress = ft.ProgressBar(width=300, color=ft.colors.BLUE)
+    bench_status = ft.Text("Ready to benchmark.", color=ft.Colors.GREY_400, size=12)
+    bench_progress = ft.ProgressBar(width=300, color=ft.Colors.BLUE)
     
     def run_benchmark(e):
+        nonlocal best_engine
         bench_status.value = "Testing CPU only... (Please wait)"
         bench_progress.value = 0.3
         page.update()
         
-        # We use a dummy model path just to test engine speed, or the first downloaded model
         test_model = os.path.expanduser("~/llama.cpp/model.gguf")
         if not os.path.exists(test_model):
             bench_status.value = "Error: Download a model in the 'Models' tab first!"
-            bench_status.color = ft.colors.RED
+            bench_status.color = ft.Colors.RED
             page.update()
             return
 
@@ -80,21 +80,20 @@ def main(page: ft.Page):
 
         bench_progress.value = 1.0
         
-        # Determine winner
         if gpu_time < cpu_time:
-            best_engine.value = "gpu"
+            best_engine = "gpu"
             bench_status.value = f"GPU is FASTER! ({gpu_time:.2f}s vs {cpu_time:.2f}s). Auto-switched to GPU."
-            bench_status.color = ft.colors.GREEN
+            bench_status.color = ft.Colors.GREEN
         else:
-            best_engine.value = "cpu"
+            best_engine = "cpu"
             bench_status.value = f"CPU is FASTER! ({cpu_time:.2f}s vs {gpu_time:.2f}s). Auto-switched to CPU."
-            bench_status.color = ft.colors.GREEN
+            bench_status.color = ft.Colors.GREEN
         page.update()
 
     sys_tab = ft.Column([
-        ft.Text(f"Device Stats: {ram}MB RAM | {cores} CPU Cores", size=16, weight=ft.FontWeight.BOLD, color=ft.colors.BLUE_400),
-        ft.Text("Run a quick test to see if your Mali GPU or Helio CPU is faster for this model.", size=12, color=ft.colors.GREY_400),
-        ft.ElevatedButton("Run Auto-Benchmark", on_click=run_benchmark, bgcolor=ft.colors.ORANGE_700, color=ft.colors.WHITE, width=250),
+        ft.Text(f"Device Stats: {ram}MB RAM | {cores} CPU Cores", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_400),
+        ft.Text("Run a quick test to see if your Mali GPU or Helio CPU is faster for this model.", size=12, color=ft.Colors.GREY_400),
+        ft.Button(content="Run Auto-Benchmark", on_click=run_benchmark, bgcolor=ft.Colors.ORANGE_700, color=ft.Colors.WHITE, width=250),
         bench_progress,
         bench_status
     ], scroll=ft.ScrollMode.AUTO, expand=True)
@@ -103,16 +102,17 @@ def main(page: ft.Page):
     # TAB 2: MODEL MANAGER
     # ==========================================
     def download_model(model_data, progress_bar, status_text):
+        nonlocal active_model_path
         filepath = os.path.expanduser(f"~/llama.cpp/{model_data['filename']}")
         if os.path.exists(filepath):
             status_text.value = "Already downloaded!"
-            status_text.color = ft.colors.GREEN
-            active_model_path.value = filepath
+            status_text.color = ft.Colors.GREEN
+            active_model_path = filepath
             page.update()
             return
 
         status_text.value = "Downloading..."
-        status_text.color = ft.colors.BLUE
+        status_text.color = ft.Colors.BLUE
         page.update()
         
         try:
@@ -128,17 +128,17 @@ def main(page: ft.Page):
                         page.update()
             
             status_text.value = "Download Complete! Ready to use."
-            status_text.color = ft.colors.GREEN
-            active_model_path.value = filepath
+            status_text.color = ft.Colors.GREEN
+            active_model_path = filepath
         except Exception as ex:
             status_text.value = f"Download failed: {ex}"
-            status_text.color = ft.colors.RED
+            status_text.color = ft.Colors.RED
         page.update()
 
     models_list = ft.Column(spacing=15)
     for m in MODELS:
         fits_ram = "✅ Fits" if m['size_mb'] < (ram - 2000) else "❌ Too Big"
-        fits_color = ft.colors.GREEN if m['size_mb'] < (ram - 2000) else ft.colors.RED
+        fits_color = ft.Colors.GREEN if m['size_mb'] < (ram - 2000) else ft.Colors.RED
         
         prog = ft.ProgressBar(width=200, visible=False)
         stat = ft.Text("", size=11)
@@ -152,23 +152,23 @@ def main(page: ft.Page):
                     ft.Row([
                         ft.Text(m['name'], weight=ft.FontWeight.BOLD, size=14, expand=True),
                         ft.Text(fits_ram, color=fits_color, size=12),
-                        ft.Text(f"~{m['size_mb']}MB", color=ft.colors.GREY_400, size=12)
+                        ft.Text(f"~{m['size_mb']}MB", color=ft.Colors.GREY_400, size=12)
                     ]),
                     ft.Row([
-                        ft.ElevatedButton("Download", on_click=make_dl_func(m, prog, stat), bgcolor=ft.colors.BLUE_800, color=ft.colors.WHITE, width=120),
+                        ft.Button(content="Download", on_click=make_dl_func(m, prog, stat), bgcolor=ft.Colors.BLUE_800, color=ft.Colors.WHITE, width=120),
                         prog
                     ]),
                     stat
                 ]),
-                bgcolor=ft.colors.BLUE_GREY_900,
+                bgcolor=ft.Colors.BLUE_GREY_900,
                 border_radius=10,
                 padding=15
             )
         )
 
     models_tab = ft.Column([
-        ft.Text("Model Manager", size=16, weight=ft.FontWeight.BOLD, color=ft.colors.BLUE_400),
-        ft.Text(f"Available RAM for models: ~{ram - 2000}MB", size=12, color=ft.colors.GREY_400),
+        ft.Text("Model Manager", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_400),
+        ft.Text(f"Available RAM for models: ~{ram - 2000}MB", size=12, color=ft.Colors.GREY_400),
         models_list
     ], scroll=ft.ScrollMode.AUTO, expand=True)
 
@@ -176,15 +176,15 @@ def main(page: ft.Page):
     # TAB 3: CHAT
     # ==========================================
     chat_history = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=10)
-    user_input = ft.TextField(hint_text="Type your message...", expand=True, border_color=ft.colors.BLUE_400, color=ft.colors.WHITE, bgcolor=ft.colors.BLUE_GREY_900, text_size=14)
-    server_status = ft.Text("Server: Offline", color=ft.colors.RED, size=12)
+    user_input = ft.TextField(hint_text="Type your message...", expand=True, border_color=ft.Colors.BLUE_400, color=ft.Colors.WHITE, bgcolor=ft.Colors.BLUE_GREY_900, text_size=14)
+    server_status = ft.Text("Server: Offline", color=ft.Colors.RED, size=12)
     server_process = None
 
     def start_server(e):
-        global server_process
-        if not active_model_path.value:
+        nonlocal server_process
+        if not active_model_path:
             server_status.value = "Error: Download a model first!"
-            server_status.color = ft.colors.RED
+            server_status.color = ft.Colors.RED
             page.update()
             return
 
@@ -192,26 +192,26 @@ def main(page: ft.Page):
             server_process.terminate()
             time.sleep(1)
         
-        ngl = "99" if best_engine.value == "gpu" else "0"
-        threads = "2" if best_engine.value == "gpu" else "4"
+        ngl = "99" if best_engine == "gpu" else "0"
+        threads = "2" if best_engine == "gpu" else "4"
         
         cmd = [
             "/data/data/com.termux/files/home/llama.cpp/build/bin/llama-server",
-            "-m", active_model_path.value, "-c", "2048", "-t", threads, "-ngl", ngl,
+            "-m", active_model_path, "-c", "2048", "-t", threads, "-ngl", ngl,
             "-fa", "--jinja", "--host", "0.0.0.0", "--port", "8080"
         ]
         try:
             server_process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            server_status.value = f"Server: ONLINE (Using {best_engine.value.upper()})"
-            server_status.color = ft.colors.GREEN
+            server_status.value = f"Server: ONLINE (Using {best_engine.upper()})"
+            server_status.color = ft.Colors.GREEN
         except Exception as ex:
             server_status.value = f"Error: {ex}"
         page.update()
 
     def send_msg(e):
         if not user_input.value: return
-        chat_history.controls.append(ft.Container(content=ft.Text(f"You: {user_input.value}", color=ft.colors.WHITE, size=14), bgcolor=ft.colors.BLUE_800, border_radius=12, padding=12, alignment=ft.alignment.center_right))
-        loading = ft.Container(content=ft.Text("Thinking...", color=ft.colors.GREEN_400, italic=True, size=12), padding=12)
+        chat_history.controls.append(ft.Container(content=ft.Text(f"You: {user_input.value}", color=ft.Colors.WHITE, size=14), bgcolor=ft.Colors.BLUE_800, border_radius=12, padding=12, alignment=ft.Alignment.CENTER_RIGHT))
+        loading = ft.Container(content=ft.Text("Thinking...", color=ft.Colors.GREEN_400, italic=True, size=12), padding=12)
         chat_history.controls.append(loading)
         page.update()
 
@@ -222,33 +222,39 @@ def main(page: ft.Page):
             reply = f"Error: Is the server started? ({err})"
 
         chat_history.controls.remove(loading)
-        chat_history.controls.append(ft.Container(content=ft.Text(f"AI: {reply}", color=ft.colors.WHITE, size=14), bgcolor=ft.colors.GREY_800, border_radius=12, padding=12, alignment=ft.alignment.center_left))
+        chat_history.controls.append(ft.Container(content=ft.Text(f"AI: {reply}", color=ft.Colors.WHITE, size=14), bgcolor=ft.Colors.GREY_800, border_radius=12, padding=12, alignment=ft.Alignment.CENTER_LEFT))
         user_input.value = ""
         page.update()
 
     user_input.on_submit = send_msg
 
     chat_tab = ft.Column([
-        ft.Row([ft.Text("Chat", size=16, weight=ft.FontWeight.BOLD, color=ft.colors.BLUE_400, expand=True), server_status]),
-        ft.ElevatedButton("Start/Restart Server", on_click=start_server, bgcolor=ft.colors.GREEN_700, color=ft.colors.WHITE, width=200),
+        ft.Row([ft.Text("Chat", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_400, expand=True), server_status]),
+        ft.Button(content="Start/Restart Server", on_click=start_server, bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE, width=200),
         chat_history,
-        ft.Row([user_input, ft.ElevatedButton("Send", on_click=send_msg, color=ft.colors.WHITE, bgcolor=ft.colors.BLUE_600)])
+        ft.Row([user_input, ft.Button(content="Send", on_click=send_msg, color=ft.Colors.WHITE, bgcolor=ft.Colors.BLUE_600)])
     ], expand=True)
 
     # ==========================================
-    # MAIN LAYOUT (TABS)
+    # MAIN LAYOUT (TABS - FLET 1.0 STYLE)
     # ==========================================
     page.add(
         ft.Tabs(
-            selected_index=0,
-            animation_duration=300,
-            tabs=[
-                ft.Tab(text="System & Benchmark", content=sys_tab, icon=ft.icons.SPEED),
-                ft.Tab(text="Model Manager", content=models_tab, icon=ft.icons.DOWNLOAD),
-                ft.Tab(text="Chat", content=chat_tab, icon=ft.icons.CHAT),
-            ],
+            length=3,
+            content=ft.Column(
+                controls=[
+                    ft.TabBar(tabs=[
+                        ft.Tab(label="System & Benchmark", icon=ft.Icons.SPEED),
+                        ft.Tab(label="Model Manager", icon=ft.Icons.DOWNLOAD),
+                        ft.Tab(label="Chat", icon=ft.Icons.CHAT),
+                    ]),
+                    ft.TabBarView(
+                        controls=[sys_tab, models_tab, chat_tab],
+                    ),
+                ],
+            ),
             expand=1
         )
     )
 
-ft.app(target=main)
+ft.run(main)
