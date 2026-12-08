@@ -1,0 +1,18 @@
+[project]
+name = "my-llm-app"
+version = "1.0.0"
+description = "Fast local LLM app with auto-optimization"
+requires-python = ">=3.10"
+dependencies = [
+    "flet",
+    "requests"
+]
+
+[tool.flet]
+product = "Zyan's LLM Engine"
+company = "Zyan"
+copyright = "Copyright (c) 2026 Zyan"
+
+[tool.flet.android]
+# This ensures it builds optimized APKs for your phone's architecture
+split_per_abi = true
