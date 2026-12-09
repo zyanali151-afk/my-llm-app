@@ -194,7 +194,7 @@ def main(page: ft.Page):
             bgcolor=ft.Colors.GREY_900,
             border_radius=10,
             padding=15,
-            border=ft.border.all(1, ft.Colors.PURPLE_700)
+            border=ft.Border.all(1, ft.Colors.PURPLE_700)
         )
     )
 
