@@ -112,7 +112,7 @@ def main(page: ft.Page):
 
     sys_tab = ft.Column([
         ft.Text(f"Device: {ram}MB RAM | {cores} Cores", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_400),
-        ft.Text("Server Configuration", size=14, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE, margin=ft.margin.only(top=10)),
+        ft.Text("Server Configuration", size=14, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE, margin=ft.Margin(top=10)),
         ft.Row([threads_ctrl, context_ctrl, gpu_layers_ctrl], spacing=10),
         temp_ctrl,
         ft.Row([
