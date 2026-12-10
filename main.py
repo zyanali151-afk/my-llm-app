@@ -18,10 +18,13 @@ def get_device_specs():
     cores = os.cpu_count() or 8
     return ram_mb, cores
 
-# --- PRE-DEFINED MODELS ---
+# --- PRE-DEFINED MODELS (Fixed URLs) ---
+# We use /sdcard/Download/llama_models/ because it works on both Termux and APKs
+MODEL_DIR = "/sdcard/Download/llama_models"
+
 MODELS = [
     {"name": "Qwen 2.5 3B (Q4)", "url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf", "size_mb": 2000, "filename": "qwen-3b.gguf"},
-    {"name": "Gemma 2 2B (Q4)", "url": "https://huggingface.co/lmstudio-ai/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf", "size_mb": 1600, "filename": "gemma-2b.gguf"},
+    {"name": "Gemma 2 2B (Q4)", "url": "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf", "size_mb": 1600, "filename": "gemma-2b.gguf"},
     {"name": "Llama 3.2 3B (Q4)", "url": "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf", "size_mb": 2000, "filename": "llama-3b.gguf"}
 ]
 
@@ -33,11 +36,15 @@ def main(page: ft.Page):
 
     ram, cores = get_device_specs()
     
+    # Ensure model directory exists
+    os.makedirs(MODEL_DIR, exist_ok=True)
+
     # Shared state
     best_engine = "cpu" 
     active_model_path = ""
+    is_picking_file = False # Safety lock for file picker
 
-    # FilePicker Service (Flet 1.0 style - no overlay needed)
+    # FilePicker Service
     file_picker = ft.FilePicker()
 
     # ==========================================
@@ -73,11 +80,10 @@ def main(page: ft.Page):
             page.update()
             return
 
+        # Try Termux path first, then generic path
         cli_path = "/data/data/com.termux/files/home/llama.cpp/build/bin/llama-cli"
         if not os.path.exists(cli_path):
-            bench_status.value = "Error: llama-cli not found."
-            page.update()
-            return
+            cli_path = "llama-cli" # Fallback if in PATH
 
         start_cpu = time.time()
         subprocess.run([cli_path, "-m", active_model_path, "-p", "Hello", "-n", "20", "-t", "4", "-ngl", "0"], 
@@ -123,28 +129,45 @@ def main(page: ft.Page):
     ], scroll=ft.ScrollMode.AUTO, expand=True)
 
     # ==========================================
-    # TAB 2: MODEL MANAGER (WITH IMPORT)
+    # TAB 2: MODEL MANAGER (WITH IMPORT FIX)
     # ==========================================
     import_status = ft.Text("", size=12, color=ft.Colors.GREEN)
 
     async def import_model(e):
-        nonlocal active_model_path
-        result = await file_picker.pick_files(
-            allowed_extensions=["gguf"],
-            allow_multiple=False
-        )
-        if result and result.files:
-            active_model_path = result.files[0].path
-            import_status.value = f"Imported: {os.path.basename(active_model_path)}"
-            import_status.color = ft.Colors.GREEN
-        else:
-            import_status.value = "Import cancelled."
+        nonlocal active_model_path, is_picking_file
+        
+        # Safety lock to prevent "already_active" crash
+        if is_picking_file:
+            return
+        is_picking_file = True
+        
+        try:
+            result = await file_picker.pick_files(
+                allowed_extensions=["gguf"],
+                allow_multiple=False
+            )
+            if result and result.files:
+                active_model_path = result.files[0].path
+                import_status.value = f"Imported: {os.path.basename(active_model_path)}"
+                import_status.color = ft.Colors.GREEN
+            else:
+                import_status.value = "Import cancelled."
+                import_status.color = ft.Colors.RED
+        except Exception as ex:
+            # Catch the "already_active" error specifically
+            if "already_active" in str(ex):
+                import_status.value = "Picker busy. Try again in a second."
+            else:
+                import_status.value = f"Error: {ex}"
             import_status.color = ft.Colors.RED
+        finally:
+            is_picking_file = False
         page.update()
 
     def download_model(model_data, progress_bar, status_text):
         nonlocal active_model_path
-        filepath = os.path.expanduser(f"~/llama.cpp/{model_data['filename']}")
+        filepath = os.path.join(MODEL_DIR, model_data['filename'])
+        
         if os.path.exists(filepath):
             status_text.value = "Already downloaded!"
             status_text.color = ft.Colors.GREEN
@@ -157,6 +180,9 @@ def main(page: ft.Page):
         page.update()
         
         try:
+            # Create directory if it doesn't exist
+            os.makedirs(MODEL_DIR, exist_ok=True)
+            
             with requests.get(model_data['url'], stream=True) as r:
                 r.raise_for_status()
                 total = int(r.headers.get('content-length', 0))
@@ -165,7 +191,8 @@ def main(page: ft.Page):
                     for chunk in r.iter_content(chunk_size=8192):
                         f.write(chunk)
                         downloaded += len(chunk)
-                        progress_bar.value = downloaded / total
+                        if total > 0:
+                            progress_bar.value = downloaded / total
                         page.update()
             
             status_text.value = "Download Complete!"
@@ -251,8 +278,13 @@ def main(page: ft.Page):
             server_process.terminate()
             time.sleep(1)
         
+        # Try Termux path, fallback to generic
+        server_bin = "/data/data/com.termux/files/home/llama.cpp/build/bin/llama-server"
+        if not os.path.exists(server_bin):
+            server_bin = "llama-server"
+
         cmd = [
-            "/data/data/com.termux/files/home/llama.cpp/build/bin/llama-server",
+            server_bin,
             "-m", active_model_path, 
             "-c", context_ctrl.value, 
             "-t", threads_ctrl.value, 
