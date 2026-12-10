@@ -264,8 +264,7 @@ def main(page: ft.Page):
     chat_in.on_submit = send_agent
 
     # live view webview
-    webview = ft.WebView(url="about:blank", expand=True)
-    live_bar = ft.Row([ft.TextField(label="Preview URL", value="http://localhost:3000", expand=True, bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE, text_size=12),
+        live_bar = ft.Row([ft.TextField(label="Preview URL", value="http://localhost:3000", expand=True, bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE, text_size=12),
                        ft.Button(content="Load", on_click=lambda e: (setattr(webview,'url',live_url.value), page.update()), bgcolor=ft.Colors.BLUE_700, color=ft.Colors.WHITE)])
     live_url = live_bar.controls[0]
 
@@ -278,7 +277,7 @@ def main(page: ft.Page):
         ft.Row([chat_in, ft.Button(content="Build", on_click=send_agent, bgcolor=ft.Colors.BLUE_600, color=ft.Colors.WHITE)])
     ], scroll=ft.ScrollMode.AUTO, expand=True)
 
-    live_tab = ft.Column([live_bar, webview], expand=True)
+    live_tab = live_tab_ui
 
     # ---------- FIRST-LAUNCH SETUP ----------
     setup_status = ft.Text("Detecting environment...", size=14, color=ft.Colors.GREY_400)
