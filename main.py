@@ -1,354 +1,321 @@
 import flet as ft
-import requests
 import subprocess
 import os
+import json
 import time
 import threading
 
-# --- HARDWARE DETECTION ---
-def get_device_specs():
-    ram_mb = 6000
+UBUNTU = "ubuntu"
+TOOLS_PKGS = "wget curl git build-essential cmake python3 python3-pip nodejs npm"
+
+def run_ub(cmd, timeout=120):
     try:
-        with open('/proc/meminfo', 'r') as f:
-            for line in f:
-                if 'MemTotal' in line:
-                    ram_mb = int(line.split()[1]) // 1024
-                    break
-    except: pass
-    cores = os.cpu_count() or 8
-    return ram_mb, cores
+        r = subprocess.run(['proot-distro','login',UBUNTU,'--','bash','-c',cmd],
+                           capture_output=True, text=True, timeout=timeout)
+        return (r.stdout + r.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return "Error: command timed out."
+    except Exception as e:
+        return f"Error: {e}"
 
-# --- PRE-DEFINED MODELS (Fixed URLs) ---
-# We use /sdcard/Download/llama_models/ because it works on both Termux and APKs
-MODEL_DIR = "/sdcard/Download/llama_models"
-
-MODELS = [
-    {"name": "Qwen 2.5 3B (Q4)", "url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf", "size_mb": 2000, "filename": "qwen-3b.gguf"},
-    {"name": "Gemma 2 2B (Q4)", "url": "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf", "size_mb": 1600, "filename": "gemma-2b.gguf"},
-    {"name": "Llama 3.2 3B (Q4)", "url": "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf", "size_mb": 2000, "filename": "llama-3b.gguf"}
-]
+def ubuntu_installed():
+    try:
+        return UBUNTU in subprocess.run(['proot-distro','list'],capture_output=True,text=True).stdout
+    except:
+        return False
 
 def main(page: ft.Page):
-    page.title = "LLM Engine"
+    page.title = "LLM Engine Harness"
     page.theme_mode = ft.ThemeMode.DARK
-    page.padding = 10
+    page.padding = 8
     page.bgcolor = ft.Colors.BLACK
 
-    ram, cores = get_device_specs()
-    
-    # Ensure model directory exists
-    os.makedirs(MODEL_DIR, exist_ok=True)
+    # ---------- STATE ----------
+    current_project = ""   # ubuntu home path e.g. /root/projects/website
+    active_model = ""
+    server_proc = None
+    best_engine = "cpu"
 
-    # Shared state
-    best_engine = "cpu" 
-    active_model_path = ""
-    is_picking_file = False # Safety lock for file picker
+    # ---------- PREFERENCES ----------
+    threads_ctrl = ft.TextField(value="4", label="CPU Threads", width=110, keyboard_type=ft.KeyboardType.NUMBER, text_size=12)
+    context_ctrl = ft.TextField(value="2048", label="Context", width=110, keyboard_type=ft.KeyboardType.NUMBER, text_size=12)
+    gpu_ctrl = ft.TextField(value="99", label="GPU Layers", width=110, keyboard_type=ft.KeyboardType.NUMBER, text_size=12)
+    temp_ctrl = ft.Slider(min=0.1, max=1.0, value=0.7, label="Temp: {value}", width=300)
+    port_ctrl = ft.TextField(value="8080", label="LLM Port", width=110, keyboard_type=ft.KeyboardType.NUMBER, text_size=12)
 
-    # FilePicker Service
-    file_picker = ft.FilePicker()
-
-    # ==========================================
-    # SERVER SETTINGS CONTROLS
-    # ==========================================
-    threads_ctrl = ft.TextField(value="4", label="CPU Threads", width=100, keyboard_type=ft.KeyboardType.NUMBER, text_size=12)
-    context_ctrl = ft.TextField(value="2048", label="Context Size", width=100, keyboard_type=ft.KeyboardType.NUMBER, text_size=12)
-    gpu_layers_ctrl = ft.TextField(value="99", label="GPU Layers", width=100, keyboard_type=ft.KeyboardType.NUMBER, text_size=12)
-    temp_ctrl = ft.Slider(min=0.1, max=1.0, value=0.7, label="Temperature: {value}", width=300)
-
-    def auto_optimize_settings(e):
-        threads_ctrl.value = "4"
-        context_ctrl.value = "4096" if ram > 7000 else "2048"
-        gpu_layers_ctrl.value = "99"
-        temp_ctrl.value = 0.7
+    def auto_opt(e):
+        threads_ctrl.value="4"; context_ctrl.value="2048"; gpu_ctrl.value="99"; temp_ctrl.value=0.7
         page.update()
 
-    # ==========================================
-    # TAB 1: SYSTEM & BENCHMARK & SETTINGS
-    # ==========================================
-    bench_status = ft.Text("Ready to benchmark.", color=ft.Colors.GREY_400, size=12)
-    bench_progress = ft.ProgressBar(width=300, color=ft.Colors.BLUE)
-    
-    def run_benchmark(e):
+    # ---------- TAB: BENCHMARK ----------
+    bench_status = ft.Text("Ready.", color=ft.Colors.GREY_400, size=12)
+    bench_prog = ft.ProgressBar(width=300, color=ft.Colors.ORANGE)
+    def run_bench(e):
         nonlocal best_engine
-        bench_status.value = "Testing CPU only... (Please wait)"
-        bench_progress.value = 0.3
-        page.update()
-        
-        if not active_model_path:
-            bench_status.value = "Error: Download or Import a model first!"
-            bench_status.color = ft.Colors.RED
-            page.update()
-            return
+        if not active_model:
+            bench_status.value="Load a model in Models tab first!"; bench_status.color=ft.Colors.RED; page.update(); return
+        bench_status.value="Testing CPU..."; bench_prog.value=0.3; page.update()
+        t=time.time(); run_ub(f'cd ~ && llama-cli -m {active_model} -p "hi" -n 20 -t 4 -ngl 0 2>/dev/null'); cpu=time.time()-t
+        bench_status.value=f"CPU {cpu:.1f}s | testing GPU..."; bench_prog.value=0.7; page.update()
+        t=time.time(); run_ub(f'cd ~ && llama-cli -m {active_model} -p "hi" -n 20 -t 2 -ngl 99 2>/dev/null'); gpu=time.time()-t
+        if gpu<cpu: best_engine="gpu"; gpu_ctrl.value="99"; threads_ctrl.value="2"; msg=f"GPU WINS ({gpu:.1f}s vs {cpu:.1f}s)"
+        else: best_engine="cpu"; gpu_ctrl.value="0"; threads_ctrl.value="4"; msg=f"CPU WINS ({cpu:.1f}s vs {gpu:.1f}s)"
+        bench_prog.value=1.0; bench_status.value=msg; bench_status.color=ft.Colors.GREEN; page.update()
+    bench_tab = ft.Column([
+        ft.Text("Benchmark", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.ORANGE_400),
+        ft.Text("Tests CPU vs Mali-GPU to pick the fastest engine.", size=12, color=ft.Colors.GREY_400),
+        ft.Button(content="Run Auto-Benchmark", on_click=run_bench, bgcolor=ft.Colors.ORANGE_700, color=ft.Colors.WHITE, width=260),
+        bench_prog, bench_status
+    ], scroll=ft.ScrollMode.AUTO, expand=True)
 
-        # Try Termux path first, then generic path
-        cli_path = "/data/data/com.termux/files/home/llama.cpp/build/bin/llama-cli"
-        if not os.path.exists(cli_path):
-            cli_path = "llama-cli" # Fallback if in PATH
-
-        start_cpu = time.time()
-        subprocess.run([cli_path, "-m", active_model_path, "-p", "Hello", "-n", "20", "-t", "4", "-ngl", "0"], 
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cpu_time = time.time() - start_cpu
-
-        bench_progress.value = 0.6
-        bench_status.value = f"CPU Time: {cpu_time:.2f}s. Testing GPU..."
-        page.update()
-
-        start_gpu = time.time()
-        subprocess.run([cli_path, "-m", active_model_path, "-p", "Hello", "-n", "20", "-t", "2", "-ngl", "99"], 
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        gpu_time = time.time() - start_gpu
-
-        bench_progress.value = 1.0
-        
-        if gpu_time < cpu_time:
-            best_engine = "gpu"
-            gpu_layers_ctrl.value = "99"
-            threads_ctrl.value = "2"
-            bench_status.value = f"GPU is FASTER! ({gpu_time:.2f}s vs {cpu_time:.2f}s)."
-            bench_status.color = ft.Colors.GREEN
-        else:
-            best_engine = "cpu"
-            gpu_layers_ctrl.value = "0"
-            threads_ctrl.value = "4"
-            bench_status.value = f"CPU is FASTER! ({cpu_time:.2f}s vs {gpu_time:.2f}s)."
-            bench_status.color = ft.Colors.GREEN
-        page.update()
-
-    sys_tab = ft.Column([
-        ft.Text(f"Device: {ram}MB RAM | {cores} Cores", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_400),
-        ft.Text("Server Configuration", size=14, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE, margin=ft.Margin(top=10)),
-        ft.Row([threads_ctrl, context_ctrl, gpu_layers_ctrl], spacing=10),
-        temp_ctrl,
+    # ---------- TAB: SERVER ----------
+    srv_status = ft.Text("Server: Offline", color=ft.Colors.RED, size=12)
+    def get_ip():
+        import socket
+        try:
+            s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(("8.8.8.8",80)); ip=s.getsockname()[0]; s.close(); return ip
+        except: return "127.0.0.1"
+    ip_text = ft.Text(f"IP: {get_ip()}", size=13, color=ft.Colors.GREEN)
+    def start_srv(e):
+        nonlocal server_proc
+        if not active_model:
+            srv_status.value="Load a model first!"; srv_status.color=ft.Colors.RED; page.update(); return
+        if server_proc:
+            run_ub("pkill -f llama-server 2>/dev/null"); time.sleep(1)
+        ngl = gpu_ctrl.value if best_engine=="gpu" else "0"
+        th = threads_ctrl.value
+        cmd = (f'nohup llama-server -m {active_model} -c {context_ctrl.value} -t {th} -ngl {ngl} '
+               f'-fa --jinja --host 0.0.0.0 --port {port_ctrl.value} > /tmp/llm.log 2>&1 & echo $!')
+        pid = run_ub(cmd)
+        srv_status.value=f"Server ONLINE (pid {pid}) port {port_ctrl.value}" if pid.strip().isdigit() else f"Status: {pid[:60]}"
+        srv_status.color=ft.Colors.GREEN; page.update()
+    def stop_srv(e):
+        run_ub("pkill -f llama-server 2>/dev/null"); srv_status.value="Server: Offline"; srv_status.color=ft.Colors.RED; page.update()
+    def show_logs(e):
+        logs_text.value = run_ub("tail -n 40 /tmp/llm.log") or "(no logs)"; page.update()
+    logs_text = ft.TextField(value="", multiline=True, read_only=True, bgcolor=ft.Colors.BLACK, color=ft.Colors.GREY_400, text_size=11, min_lines=8, max_lines=12)
+    server_tab = ft.Column([
+        ft.Text("LLM Server", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.ORANGE_400),
+        ip_text, srv_status,
+        ft.Row([port_ctrl, threads_ctrl, context_ctrl, gpu_ctrl], spacing=8, wrap=True),
         ft.Row([
-            ft.Button(content="Auto-Optimize", on_click=auto_optimize_settings, bgcolor=ft.Colors.ORANGE_700, color=ft.Colors.WHITE),
-            ft.Button(content="Run Benchmark", on_click=run_benchmark, bgcolor=ft.Colors.BLUE_700, color=ft.Colors.WHITE),
+            ft.Button(content="Start", on_click=start_srv, bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE),
+            ft.Button(content="Stop", on_click=stop_srv, bgcolor=ft.Colors.RED_700, color=ft.Colors.WHITE),
+            ft.Button(content="Logs", on_click=show_logs, bgcolor=ft.Colors.GREY_700, color=ft.Colors.WHITE),
         ]),
-        bench_progress,
-        bench_status
+        ft.Text("Connect from PC:", size=12, color=ft.Colors.GREY_400),
+        ft.Container(content=ft.Text(f"export OPENAI_BASE_URL=http://{get_ip()}:{port_ctrl.value}/v1", color=ft.Colors.WHITE, size=11),
+                     bgcolor=ft.Colors.GREY_900, padding=10, border_radius=6),
+        logs_text
     ], scroll=ft.ScrollMode.AUTO, expand=True)
 
-    # ==========================================
-    # TAB 2: MODEL MANAGER (WITH IMPORT FIX)
-    # ==========================================
+    # ---------- TAB: MODELS & PREFS ----------
     import_status = ft.Text("", size=12, color=ft.Colors.GREEN)
-
-    async def import_model(e):
-        nonlocal active_model_path, is_picking_file
-        
-        # Safety lock to prevent "already_active" crash
-        if is_picking_file:
-            return
-        is_picking_file = True
-        
-        try:
-            result = await file_picker.pick_files(
-                allowed_extensions=["gguf"],
-                allow_multiple=False
-            )
-            if result and result.files:
-                active_model_path = result.files[0].path
-                import_status.value = f"Imported: {os.path.basename(active_model_path)}"
-                import_status.color = ft.Colors.GREEN
-            else:
-                import_status.value = "Import cancelled."
-                import_status.color = ft.Colors.RED
-        except Exception as ex:
-            # Catch the "already_active" error specifically
-            if "already_active" in str(ex):
-                import_status.value = "Picker busy. Try again in a second."
-            else:
-                import_status.value = f"Error: {ex}"
-            import_status.color = ft.Colors.RED
-        finally:
-            is_picking_file = False
+    def on_pick(e):
+        nonlocal active_model
+        if e.files:
+            active_model = e.files[0].path
+            import_status.value=f"Loaded: {os.path.basename(active_model)}"; import_status.color=ft.Colors.GREEN
         page.update()
-
-    def download_model(model_data, progress_bar, status_text):
-        nonlocal active_model_path
-        filepath = os.path.join(MODEL_DIR, model_data['filename'])
-        
-        if os.path.exists(filepath):
-            status_text.value = "Already downloaded!"
-            status_text.color = ft.Colors.GREEN
-            active_model_path = filepath
-            page.update()
-            return
-
-        status_text.value = "Downloading..."
-        status_text.color = ft.Colors.BLUE
+    file_picker = ft.FilePicker(on_result=on_pick)
+    def trigger_pick(e): file_picker.pick_files(allowed_extensions=["gguf"], allow_multiple=False)
+    def auto_scan(e):
+        nonlocal active_model
+        found = run_ub("ls ~/llama.cpp/*.gguf /sdcard/Download/llama_models/*.gguf 2>/dev/null | head -n1")
+        if found and ".gguf" in found:
+            active_model=found; import_status.value=f"Auto-found: {os.path.basename(found)}"; import_status.color=ft.Colors.GREEN
+        else: import_status.value="No .gguf found. Download or import one."; import_status.color=ft.Colors.RED
         page.update()
-        
-        try:
-            # Create directory if it doesn't exist
-            os.makedirs(MODEL_DIR, exist_ok=True)
-            
-            with requests.get(model_data['url'], stream=True) as r:
-                r.raise_for_status()
-                total = int(r.headers.get('content-length', 0))
-                downloaded = 0
-                with open(filepath, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        if total > 0:
-                            progress_bar.value = downloaded / total
-                        page.update()
-            
-            status_text.value = "Download Complete!"
-            status_text.color = ft.Colors.GREEN
-            active_model_path = filepath
-        except Exception as ex:
-            status_text.value = f"Failed: {ex}"
-            status_text.color = ft.Colors.RED
-        page.update()
-
-    models_list = ft.Column(spacing=15)
-    
-    # Import Button Section
-    models_list.controls.append(
-        ft.Container(
-            content=ft.Column([
-                ft.Text("Import Local Model", weight=ft.FontWeight.BOLD, size=14, color=ft.Colors.WHITE),
-                ft.Row([
-                    ft.Button(content="Select .gguf File", on_click=import_model, bgcolor=ft.Colors.PURPLE_700, color=ft.Colors.WHITE, icon=ft.Icons.FOLDER_OPEN),
-                    import_status
-                ])
-            ]),
-            bgcolor=ft.Colors.GREY_900,
-            border_radius=10,
-            padding=15,
-            border=ft.Border.all(1, ft.Colors.PURPLE_700)
-        )
-    )
-
-    for m in MODELS:
-        fits_ram = "✅ Fits" if m['size_mb'] < (ram - 2000) else "❌ Too Big"
-        fits_color = ft.Colors.GREEN if m['size_mb'] < (ram - 2000) else ft.Colors.RED
-        
-        prog = ft.ProgressBar(width=200, visible=False)
-        stat = ft.Text("", size=11)
-        
-        def make_dl_func(data, p, s):
-            return lambda e: threading.Thread(target=download_model, args=(data, p, s)).start()
-
-        models_list.controls.append(
-            ft.Container(
-                content=ft.Column([
-                    ft.Row([
-                        ft.Text(m['name'], weight=ft.FontWeight.BOLD, size=14, expand=True),
-                        ft.Text(fits_ram, color=fits_color, size=12),
-                        ft.Text(f"~{m['size_mb']}MB", color=ft.Colors.GREY_400, size=12)
-                    ]),
-                    ft.Row([
-                        ft.Button(content="Download", on_click=make_dl_func(m, prog, stat), bgcolor=ft.Colors.BLUE_800, color=ft.Colors.WHITE, width=120),
-                        prog
-                    ]),
-                    stat
-                ]),
-                bgcolor=ft.Colors.BLUE_GREY_900,
-                border_radius=10,
-                padding=15
-            )
-        )
-
     models_tab = ft.Column([
-        ft.Text("Model Manager", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_400),
-        ft.Text(f"Available RAM: ~{ram - 2000}MB", size=12, color=ft.Colors.GREY_400),
-        models_list
+        ft.Text("Models & Preferences", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.ORANGE_400),
+        ft.Text("Model", size=14, weight=ft.FontWeight.BOLD),
+        ft.Row([
+            ft.Button(content="Import .gguf", on_click=trigger_pick, bgcolor=ft.Colors.PURPLE_700, color=ft.Colors.WHITE, icon=ft.Icons.FOLDER_OPEN),
+            ft.Button(content="Auto-Scan", on_click=auto_scan, bgcolor=ft.Colors.BLUE_700, color=ft.Colors.WHITE),
+        ]),
+        import_status,
+        ft.Divider(),
+        ft.Text("Preferences", size=14, weight=ft.FontWeight.BOLD),
+        ft.Row([threads_ctrl, context_ctrl, gpu_ctrl], spacing=8, wrap=True),
+        temp_ctrl,
+        ft.Button(content="Auto-Optimize", on_click=auto_opt, bgcolor=ft.Colors.ORANGE_700, color=ft.Colors.WHITE, width=220)
     ], scroll=ft.ScrollMode.AUTO, expand=True)
 
-    # ==========================================
-    # TAB 3: CHAT
-    # ==========================================
-    chat_history = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=10)
-    user_input = ft.TextField(hint_text="Type your message...", expand=True, border_color=ft.Colors.BLUE_400, color=ft.Colors.WHITE, bgcolor=ft.Colors.BLUE_GREY_900, text_size=14)
-    server_status = ft.Text("Server: Offline", color=ft.Colors.RED, size=12)
-    server_process = None
-
-    def start_server(e):
-        nonlocal server_process
-        if not active_model_path:
-            server_status.value = "Error: Download or Import a model first!"
-            server_status.color = ft.Colors.RED
-            page.update()
-            return
-
-        if server_process:
-            server_process.terminate()
-            time.sleep(1)
-        
-        # Try Termux path, fallback to generic
-        server_bin = "/data/data/com.termux/files/home/llama.cpp/build/bin/llama-server"
-        if not os.path.exists(server_bin):
-            server_bin = "llama-server"
-
-        cmd = [
-            server_bin,
-            "-m", active_model_path, 
-            "-c", context_ctrl.value, 
-            "-t", threads_ctrl.value, 
-            "-ngl", gpu_layers_ctrl.value,
-            "--temp", temp_ctrl.value,
-            "-fa", "--jinja", "--host", "0.0.0.0", "--port", "8080"
-        ]
-        try:
-            server_process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            server_status.value = f"Server: ONLINE (Port 8080)"
-            server_status.color = ft.Colors.GREEN
-        except Exception as ex:
-            server_status.value = f"Error: {ex}"
-        page.update()
-
-    def send_msg(e):
-        if not user_input.value: return
-        chat_history.controls.append(ft.Container(content=ft.Text(f"You: {user_input.value}", color=ft.Colors.WHITE, size=14), bgcolor=ft.Colors.BLUE_800, border_radius=12, padding=12, alignment=ft.Alignment.CENTER_RIGHT))
-        loading = ft.Container(content=ft.Text("Thinking...", color=ft.Colors.GREEN_400, italic=True, size=12), padding=12)
-        chat_history.controls.append(loading)
-        page.update()
-
-        try:
-            res = requests.post("http://localhost:8080/v1/chat/completions", json={"messages": [{"role": "user", "content": user_input.value}], "temperature": float(temp_ctrl.value), "max_tokens": 512}, timeout=120)
-            reply = res.json()['choices'][0]['message']['content']
-        except Exception as err:
-            reply = f"Error: Is server started? ({err})"
-
-        chat_history.controls.remove(loading)
-        chat_history.controls.append(ft.Container(content=ft.Text(f"AI: {reply}", color=ft.Colors.WHITE, size=14), bgcolor=ft.Colors.GREY_800, border_radius=12, padding=12, alignment=ft.Alignment.CENTER_LEFT))
-        user_input.value = ""
-        page.update()
-
-    user_input.on_submit = send_msg
-
-    chat_tab = ft.Column([
-        ft.Row([ft.Text("Chat", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_400, expand=True), server_status]),
-        ft.Button(content="Start/Restart Server", on_click=start_server, bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE, width=200),
-        chat_history,
-        ft.Row([user_input, ft.Button(content="Send", on_click=send_msg, color=ft.Colors.WHITE, bgcolor=ft.Colors.BLUE_600)])
+    # ---------- TAB: TERMINAL ----------
+    term_out = ft.TextField(value="root@ubuntu:~# \n", multiline=True, read_only=True, bgcolor=ft.Colors.BLACK,
+                            color=ft.Colors.GREEN_400, text_size=12, min_lines=22, max_lines=22)
+    term_in = ft.TextField(label="Bash command", expand=True, bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE, text_size=13)
+    def run_term(e):
+        c=term_in.value
+        if not c: return
+        term_out.value += f"$ {c}\n" + (run_ub(c) or "") + "\n"
+        term_in.value=""; page.update()
+    term_in.on_submit = run_term
+    terminal_tab = ft.Column([
+        ft.Text("Ubuntu Terminal", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.ORANGE_400),
+        ft.Row([term_in, ft.Button(content="Run", on_click=run_term, bgcolor=ft.Colors.BLUE_700, color=ft.Colors.WHITE)]),
+        term_out
     ], expand=True)
 
-    # ==========================================
-    # MAIN LAYOUT
-    # ==========================================
-    page.add(
-        ft.Tabs(
-            length=3,
-            content=ft.Column(
-                expand=True,
-                controls=[
-                    ft.TabBar(tabs=[
-                        ft.Tab(label="System & Settings", icon=ft.Icons.SETTINGS),
-                        ft.Tab(label="Model Manager", icon=ft.Icons.DOWNLOAD),
-                        ft.Tab(label="Chat", icon=ft.Icons.CHAT),
-                    ]),
-                    ft.TabBarView(
-                        expand=True,
-                        controls=[sys_tab, models_tab, chat_tab],
-                    ),
-                ],
-            ),
-            expand=True
-        )
-    )
+    # ---------- TAB: PROJECTS (folders + agent chat + live view) ----------
+    proj_input = ft.TextField(label="New project name (e.g. website)", expand=True, bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE)
+    proj_list = ft.Column(spacing=8)
+    proj_label = ft.Text("No project selected", size=12, color=ft.Colors.GREY_400)
+
+    def refresh_projects():
+        proj_list.controls.clear()
+        raw = run_ub("ls -1 ~/projects 2>/dev/null")
+        for name in raw.splitlines():
+            if not name.strip(): continue
+            proj_list.controls.append(ft.Row([
+                ft.Icon(ft.Icons.FOLDER, color=ft.Colors.ORANGE_400),
+                ft.Text(name, expand=True, color=ft.Colors.WHITE),
+                ft.Button(content="Open", on_click=lambda e,n=name: open_project(n), bgcolor=ft.Colors.BLUE_800, color=ft.Colors.WHITE, width=90)
+            ]))
+        if not proj_list.controls:
+            proj_list.controls.append(ft.Text("No projects yet. Create one above.", color=ft.Colors.GREY_500))
+        page.update()
+
+    def create_project(e):
+        name = proj_input.value.strip().replace(" ","_")
+        if not name: return
+        run_ub(f'mkdir -p ~/projects/{name}')
+        proj_input.value=""; open_project(name); refresh_projects()
+
+    def open_project(name):
+        nonlocal current_project
+        current_project = f"/root/projects/{name}"
+        proj_label.value = f"Active project: ~/projects/{name}"
+        proj_label.color = ft.Colors.GREEN
+        page.update()
+
+    # agent chat
+    chat = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=8)
+    chat_in = ft.TextField(hint_text="Tell the model what to build in this project...", expand=True, bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE)
+
+    TOOLS = [{
+        "type":"function","function":{"name":"execute_command",
+        "description":"Run a bash command inside the current project folder on Ubuntu. Use to write files, install deps, run code.",
+        "parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}},
+        {"type":"function","function":{"name":"run_web_ui",
+        "description":"Call this when a local web server is running so the user can preview it. Provide the port number.",
+        "parameters":{"type":"object","properties":{"port":{"type":"integer"}},"required":["port"]}}}]
+
+    def ask_run_ui(port):
+        def yes(e):
+            close_dlg()
+            webview.url = f"http://localhost:{port}"
+            tabs.selected_index = 5  # live view tab
+            page.update()
+        def no(e): close_dlg()
+        def close_dlg(e=None):
+            page.overlay[:] = [d for d in page.overlay if d is not file_picker]
+            page.update()
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Run Web UI?"),
+            content=ft.Text(f"The model wants to open the live preview on port {port}."),
+            actions=[ft.Button("Open Live View", on_click=yes, bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE),
+                     ft.Button("Cancel", on_click=no)],
+            actions_alignment=ft.MainAxisAlignment.END)
+        page.overlay.append(dlg); page.update()
+        # need to call open_dialog; store ref
+        nonlocal _dlg_ref; _dlg_ref = dlg
+        page.show_dialog(dlg)
+    _dlg_ref = None
+
+    def agent_loop(user_msg):
+        nonlocal current_project
+        if not active_model:
+            chat.controls.append(ft.Text("Load a model first in Models tab!", color=ft.Colors.RED)); page.update(); return
+        if not current_project:
+            chat.controls.append(ft.Text("Open a project first!", color=ft.Colors.RED)); page.update(); return
+        messages=[{"role":"user","content":user_msg}]
+        for _ in range(6):
+            try:
+                res = requests.post(f"http://localhost:{port_ctrl.value}/v1/chat/completions",
+                    json={"messages":messages,"tools":TOOLS,"tool_choice":"auto","temperature":float(temp_ctrl.value),"max_tokens":1024}, timeout=180)
+                data=res.json()['choices'][0]['message']
+            except Exception as ex:
+                chat.controls.append(ft.Text(f"Server error: {ex}", color=ft.Colors.RED)); page.update(); return
+            tc = data.get("tool_calls")
+            if tc:
+                messages.append(data)
+                for call in tc:
+                    fn = call['function']['name']; args=json.loads(call['function']['arguments'])
+                    if fn=="execute_command":
+                        out = run_ub(f'cd {current_project} && {args["command"]}', timeout=120)
+                        chat.controls.append(ft.Container(content=ft.Text(f"$ {args['command']}\n{out[:500]}", color=ft.Colors.CYAN_200, size=11),
+                                       bgcolor=ft.Colors.GREY_900, border_radius=8, padding=10)); page.update()
+                        messages.append({"role":"tool","tool_call_id":call['id'],"content":out[:2000]})
+                    elif fn=="run_web_ui":
+                        ask_run_ui(args.get("port",3000)); return
+            else:
+                chat.controls.append(ft.Container(content=ft.Text(data.get("content",""), color=ft.Colors.WHITE, size=13),
+                               bgcolor=ft.Colors.GREY_800, border_radius=12, padding=12)); page.update(); return
+        chat.controls.append(ft.Text("(stopped after 6 tool steps)", color=ft.Colors.GREY_400)); page.update()
+
+    def send_agent(e):
+        if not chat_in.value: return
+        chat.controls.append(ft.Container(content=ft.Text(f"You: {chat_in.value}", color=ft.Colors.WHITE, size=13),
+                       bgcolor=ft.Colors.BLUE_800, border_radius=12, padding=12, alignment=ft.Alignment.CENTER_RIGHT)); page.update()
+        msg=chat_in.value; chat_in.value=""
+        page.run_thread(agent_loop, msg)
+    chat_in.on_submit = send_agent
+
+    # live view webview
+    webview = ft.WebView(url="about:blank", expand=True)
+    live_bar = ft.Row([ft.TextField(label="Preview URL", value="http://localhost:3000", expand=True, bgcolor=ft.Colors.GREY_900, color=ft.Colors.WHITE, text_size=12),
+                       ft.Button(content="Load", on_click=lambda e: (setattr(webview,'url',live_url.value), page.update()), bgcolor=ft.Colors.BLUE_700, color=ft.Colors.WHITE)])
+    live_url = live_bar.controls[0]
+
+    projects_tab = ft.Column([
+        ft.Text("Projects", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.ORANGE_400),
+        ft.Row([proj_input, ft.Button(content="Create", on_click=create_project, bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE)]),
+        proj_label, proj_list,
+        ft.Divider(),
+        chat,
+        ft.Row([chat_in, ft.Button(content="Build", on_click=send_agent, bgcolor=ft.Colors.BLUE_600, color=ft.Colors.WHITE)])
+    ], scroll=ft.ScrollMode.AUTO, expand=True)
+
+    live_tab = ft.Column([live_bar, webview], expand=True)
+
+    # ---------- FIRST-LAUNCH SETUP ----------
+    setup_status = ft.Text("Detecting environment...", size=14, color=ft.Colors.GREY_400)
+    setup_prog = ft.ProgressBar(visible=True, width=300, color=ft.Colors.ORANGE)
+    def do_setup(e):
+        setup_status.value="Installing Ubuntu (proot-distro)..."; setup_prog.value=0.2; page.update()
+        run_ub("echo ok")  # ensure exists; if not installed this errors, handle below
+        if not ubuntu_installed():
+            setup_status.value="Downloading Ubuntu rootfs..."; page.update()
+            subprocess.run(['proot-distro','install',UBUNTU,'--yes'], capture_output=True, text=True, timeout=600)
+        setup_status.value="Installing tools (wget, nodejs, python, cmake)..."; setup_prog.value=0.6; page.update()
+        run_ub(f"apt update && apt install -y {TOOLS_PKGS}", timeout=600)
+        setup_prog.value=1.0; setup_status.value="Ready! Tap Continue."; setup_status.color=ft.Colors.GREEN; page.update()
+    setup_tab = ft.Column([
+        ft.Text("Welcome to LLM Engine Harness", size=22, weight=ft.FontWeight.BOLD, color=ft.Colors.ORANGE_400),
+        ft.Text("This app runs a full Ubuntu environment on your phone to host your AI, build websites/games, and preview them live.", size=13, color=ft.Colors.GREY_300),
+        setup_status, setup_prog,
+        ft.Button(content="Initialize Ubuntu", on_click=do_setup, bgcolor=ft.Colors.ORANGE_700, color=ft.Colors.WHITE, width=260),
+        ft.Button(content="Continue to App", on_click=lambda e: (setattr(tabs,'selected_index',1), page.update()), bgcolor=ft.Colors.GREEN_700, color=ft.Colors.WHITE, width=260)
+    ], scroll=ft.ScrollMode.AUTO, expand=True)
+
+    # ---------- MAIN TABS ----------
+    tabs = ft.Tabs(length=6, content=ft.Column(expand=True, controls=[
+        ft.TabBar(tabs=[
+            ft.Tab(label="Setup", icon=ft.Icons.INSTALL_DESKTOP),
+            ft.Tab(label="Benchmark", icon=ft.Icons.SPEED),
+            ft.Tab(label="Server", icon=ft.Icons.DNS),
+            ft.Tab(label="Models", icon=ft.Icons.CLOUD_DOWNLOAD),
+            ft.Tab(label="Terminal", icon=ft.Icons.TERMINAL),
+            ft.Tab(label="Projects", icon=ft.Icons.FOLDER),
+            ft.Tab(label="Live View", icon=ft.Icons.VISIBILITY),
+        ]),
+        ft.TabBarView(expand=True, controls=[setup_tab, bench_tab, server_tab, models_tab, terminal_tab, projects_tab, live_tab]),
+    ]), expand=True)
+
+    page.overlay.append(file_picker)
+    page.add(tabs)
+    refresh_projects()
 
 ft.run(main)
