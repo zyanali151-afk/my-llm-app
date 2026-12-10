@@ -24,7 +24,7 @@ jobs:
           
       - name: Build Android APK
         # The 'yes |' command automatically answers 'y' to any prompts
-        run: yes | flet build apk --verbose
+        run: echo "y" | flet build apk --verbose
         
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
