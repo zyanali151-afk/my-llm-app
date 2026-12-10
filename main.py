@@ -37,9 +37,8 @@ def main(page: ft.Page):
     best_engine = "cpu" 
     active_model_path = ""
 
-    # File Picker Service (Flet 1.0)
-    file_picker = ft.FilePicker(on_result=lambda e: on_import_result(e))
-    page.overlay.append(file_picker) # Still needed for some versions, safe to include
+    # FilePicker Service (Flet 1.0 style - no overlay needed)
+    file_picker = ft.FilePicker()
 
     # ==========================================
     # SERVER SETTINGS CONTROLS
@@ -116,7 +115,7 @@ def main(page: ft.Page):
         ft.Row([threads_ctrl, context_ctrl, gpu_layers_ctrl], spacing=10),
         temp_ctrl,
         ft.Row([
-            ft.Button(content="Auto-Optimize Settings", on_click=auto_optimize_settings, bgcolor=ft.Colors.ORANGE_700, color=ft.Colors.WHITE),
+            ft.Button(content="Auto-Optimize", on_click=auto_optimize_settings, bgcolor=ft.Colors.ORANGE_700, color=ft.Colors.WHITE),
             ft.Button(content="Run Benchmark", on_click=run_benchmark, bgcolor=ft.Colors.BLUE_700, color=ft.Colors.WHITE),
         ]),
         bench_progress,
@@ -129,15 +128,13 @@ def main(page: ft.Page):
     import_status = ft.Text("", size=12, color=ft.Colors.GREEN)
 
     async def import_model(e):
-        await file_picker.pick_files(
+        nonlocal active_model_path
+        result = await file_picker.pick_files(
             allowed_extensions=["gguf"],
             allow_multiple=False
         )
-
-    def on_import_result(e: ft.FilePickerResultEvent):
-        nonlocal active_model_path
-        if e.files:
-            active_model_path = e.files[0].path
+        if result and result.files:
+            active_model_path = result.files[0].path
             import_status.value = f"Imported: {os.path.basename(active_model_path)}"
             import_status.color = ft.Colors.GREEN
         else:
